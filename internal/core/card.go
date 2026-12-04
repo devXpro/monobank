@@ -17,17 +17,18 @@ const timeLayout = "2006-01-02 15:04"
 
 // Balance is the card's balance. The złoty amounts are approximate: monobank's public rate.
 type Balance struct {
-	Card        string  `json:"card"` // e.g. *1234
-	CardType    string  `json:"card_type,omitempty"`
-	BalancePLN  *Amount `json:"balance_pln,omitempty"`
-	OwnFundsPLN *Amount `json:"own_funds_pln,omitempty"`
-	Balance     Amount  `json:"balance"`
-	Currency    string  `json:"currency"`
-	CreditLimit *Amount `json:"credit_limit,omitempty"`
-	OwnFunds    *Amount `json:"own_funds,omitempty"` // the balance without the credit limit
-	Rate        string  `json:"rate,omitempty"`      // e.g. "1 PLN ≈ 11.42 UAH (monobank, 2026-12-04 14:05)"
-	AsOf        string  `json:"as_of"`
-	Note        string  `json:"note,omitempty"`
+	// Amounts are numbers with up to two decimals (JSON "number": the MCP output schema must not say "integer").
+	Card        string   `json:"card"` // e.g. *1234
+	CardType    string   `json:"card_type,omitempty"`
+	BalancePLN  *float64 `json:"balance_pln,omitempty"`
+	OwnFundsPLN *float64 `json:"own_funds_pln,omitempty"`
+	Balance     float64  `json:"balance"`
+	Currency    string   `json:"currency"`
+	CreditLimit *float64 `json:"credit_limit,omitempty"`
+	OwnFunds    *float64 `json:"own_funds,omitempty"` // the balance without the credit limit
+	Rate        string   `json:"rate,omitempty"`      // e.g. "1 PLN ≈ 11.42 UAH (monobank, 2026-12-04 14:05)"
+	AsOf        string   `json:"as_of"`
+	Note        string   `json:"note,omitempty"`
 }
 
 // Balance returns the card's balance, also in złoty.
@@ -53,23 +54,23 @@ func (s *Service) Balance(ctx context.Context, account string) (Balance, error) 
 	if acc == nil {
 		return Balance{}, errorFor(CodeCardNotFound, rec.Card, 0)
 	}
-	b := Balance{Card: "*" + rec.Card, CardType: acc.Type, Balance: Amount(acc.Balance),
+	b := Balance{Card: "*" + rec.Card, CardType: acc.Type, Balance: Amount(acc.Balance).Number(),
 		Currency: currencyName(acc.CurrencyCode), AsOf: rec.Info.At.In(s.zone).Format(timeLayout), Note: note}
 	own := Amount(acc.Balance)
 	if acc.CreditLimit > 0 {
-		limit := Amount(acc.CreditLimit)
 		own = Amount(acc.Balance - acc.CreditLimit)
-		b.CreditLimit, b.OwnFunds = &limit, &own
+		limit, ownN := Amount(acc.CreditLimit).Number(), own.Number()
+		b.CreditLimit, b.OwnFunds = &limit, &ownN
 	}
 	r, err := s.plnRate(ctx, acc.CurrencyCode)
 	if err != nil {
 		b.Note = strings.TrimSpace(b.Note + " The złoty rate is not available now, so the balance is only in " + b.Currency + ".")
 		return b, nil
 	}
-	pln := r.toPLN(Amount(acc.Balance))
+	pln := r.toPLN(Amount(acc.Balance)).Number()
 	b.BalancePLN, b.Rate = &pln, r.words
 	if b.OwnFunds != nil {
-		ownPLN := r.toPLN(own)
+		ownPLN := r.toPLN(own).Number()
 		b.OwnFundsPLN = &ownPLN
 	}
 	return b, nil

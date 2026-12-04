@@ -4,8 +4,11 @@ import (
 	"strconv"
 )
 
-// Amount is money in minor units (kopecks, grosze); in JSON a number with two decimals, e.g. -12.30.
+// Amount is money in minor units (kopecks, grosze).
 type Amount int64
+
+// Number is the amount in major units, e.g. 1140.57: what the tool answers.
+func (a Amount) Number() float64 { return float64(a) / 100 }
 
 func (a Amount) String() string {
 	sign, v := "", int64(a)
@@ -18,9 +21,6 @@ func (a Amount) String() string {
 	}
 	return sign + strconv.FormatInt(v/100, 10) + "." + cents
 }
-
-// MarshalJSON writes the amount as a JSON number.
-func (a Amount) MarshalJSON() ([]byte, error) { return []byte(a.String()), nil }
 
 var currencies = map[int]string{
 	980: "UAH", 985: "PLN", 840: "USD", 978: "EUR", 826: "GBP", 203: "CZK", 756: "CHF",

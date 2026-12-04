@@ -42,7 +42,7 @@ func start(t *testing.T) *rig {
 		case r.URL.Path == "/bank/currency":
 			_, _ = w.Write([]byte(`[{"currencyCodeA":985,"currencyCodeB":980,"date":1,"rateCross":11.4}]`))
 		case r.URL.Path == "/personal/client-info" && r.Header.Get("X-Token") == "good":
-			_, _ = w.Write([]byte(`{"name":"Somebody","accounts":[{"id":"a1","balance":114000,"type":"white","currencyCode":980,"maskedPan":["537541******1234"]}]}`))
+			_, _ = w.Write([]byte(`{"name":"Somebody","accounts":[{"id":"a1","balance":114057,"type":"white","currencyCode":980,"maskedPan":["537541******1234"]}]}`))
 		default:
 			w.WriteHeader(http.StatusForbidden)
 		}
@@ -159,8 +159,9 @@ func TestSetupAndBalance(t *testing.T) {
 	res = r.callBalance(t, "acc_fam")
 	assert.NotEqual(t, true, res["isError"])
 	b := res["structuredContent"].(map[string]any)
-	assert.InDelta(t, 100.00, b["balance_pln"], 0.001)
-	assert.InDelta(t, 1140.00, b["balance"], 0.001)
+	// Kopecks must pass the output schema: a whole-hryvnia balance hid the "integer" schema bug in v1.0.0.
+	assert.InDelta(t, 100.05, b["balance_pln"], 0.001)
+	assert.InDelta(t, 1140.57, b["balance"], 0.001)
 	assert.Equal(t, "UAH", b["currency"])
 	assert.Equal(t, "*1234", b["card"])
 

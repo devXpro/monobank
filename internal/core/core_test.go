@@ -176,8 +176,8 @@ func TestBalanceInZloty(t *testing.T) {
 	require.NoError(t, err)
 	// 1140.00 UAH at 11.4 UAH per złoty.
 	require.NotNil(t, b.BalancePLN)
-	assert.Equal(t, Amount(10000), *b.BalancePLN)
-	assert.Equal(t, Amount(114000), b.Balance)
+	assert.InDelta(t, 100.00, *b.BalancePLN, 1e-9)
+	assert.InDelta(t, 1140.00, b.Balance, 1e-9)
 	assert.Equal(t, "UAH", b.Currency)
 	assert.Equal(t, "*1234", b.Card)
 	assert.Equal(t, "white", b.CardType)
@@ -194,7 +194,7 @@ func TestBalanceInZloty(t *testing.T) {
 	r.bank.set(func(b *fakeBank) { b.balance = 57000 })
 	b, err = r.svc.Balance(ctx, "acc_a")
 	require.NoError(t, err)
-	assert.Equal(t, Amount(10000), *b.BalancePLN)
+	assert.InDelta(t, 100.00, *b.BalancePLN, 1e-9)
 	info, _ = r.bank.calls()
 	assert.Equal(t, 1, info)
 
@@ -202,7 +202,7 @@ func TestBalanceInZloty(t *testing.T) {
 	r.now = r.now.Add(31 * time.Second)
 	b, err = r.svc.Balance(ctx, "acc_a")
 	require.NoError(t, err)
-	assert.Equal(t, Amount(5000), *b.BalancePLN)
+	assert.InDelta(t, 50.00, *b.BalancePLN, 1e-9)
 	info, rates = r.bank.calls()
 	assert.Equal(t, 2, info)
 	assert.Equal(t, 1, rates)
@@ -215,15 +215,15 @@ func TestBalanceCreditAndOtherCurrency(t *testing.T) {
 	b, err := r.svc.Balance(ctx, "acc_a")
 	require.NoError(t, err)
 	require.NotNil(t, b.OwnFunds)
-	assert.Equal(t, Amount(100000), *b.OwnFunds)
-	assert.Equal(t, Amount(500000), *b.CreditLimit)
-	assert.Equal(t, Amount(8772), *b.OwnFundsPLN) // 1000 UAH / 11.4
+	assert.InDelta(t, 1000.00, *b.OwnFunds, 1e-9)
+	assert.InDelta(t, 5000.00, *b.CreditLimit, 1e-9)
+	assert.InDelta(t, 87.72, *b.OwnFundsPLN, 1e-9) // 1000 UAH / 11.4
 
 	r.setup(t, map[string]string{"card": "9999"})
 	b, err = r.svc.Balance(ctx, "acc_a")
 	require.NoError(t, err)
 	assert.Equal(t, "USD", b.Currency)
-	assert.Equal(t, Amount(3640), *b.BalancePLN) // 10 USD * 41.5 / 11.4
+	assert.InDelta(t, 36.40, *b.BalancePLN, 1e-9) // 10 USD * 41.5 / 11.4
 	assert.Equal(t, "1 USD ≈ 3.64 PLN (monobank, 2026-12-04 14:00)", b.Rate)
 }
 
@@ -237,7 +237,7 @@ func TestBalanceWhenTheBankFails(t *testing.T) {
 	r.bank.set(func(b *fakeBank) { b.infoErr = bank.ErrRateLimited })
 	b, err := r.svc.Balance(ctx, "acc_a")
 	require.NoError(t, err)
-	assert.Equal(t, Amount(114000), b.Balance)
+	assert.InDelta(t, 1140.00, b.Balance, 1e-9)
 	assert.Equal(t, "Monobank answers once a minute; this is its answer from 2026-12-04 14:00.", b.Note)
 	assert.Equal(t, "2026-12-04 14:00", b.AsOf)
 
@@ -290,7 +290,7 @@ func TestSetupRetriedWhenTheBankWasBusy(t *testing.T) {
 	r.now = r.now.Add(time.Minute)
 	b, err := r.svc.Balance(ctx, "acc_a")
 	require.NoError(t, err)
-	assert.Equal(t, Amount(114000), b.Balance)
+	assert.InDelta(t, 1140.00, b.Balance, 1e-9)
 	st, err = r.svc.Setup(ctx, "acc_a")
 	require.NoError(t, err)
 	assert.True(t, st.Configured)

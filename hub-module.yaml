@@ -7,7 +7,7 @@ name: Monobank card balance
 description: >-
   The balance of one monobank card of the family, also in złoty by monobank's rate. Read-only: a personal
   monobank token and the card's last 4 digits.
-version: "1.0.0"
+version: "1.0.1"
 http:
   port: 8080
   health: /healthz
