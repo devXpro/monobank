@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=<family-hub checkout>/pkg/contract/schema.json
+# The Family Hub manifest (family-hub docs/CONTRACT.md). Check it with
+#   go -C <family-hub checkout> run ./cmd/hubctl module check <this directory>
+contract: 1
+id: monobank
+name: Monobank card balance
+description: >-
+  The balance of one monobank card of the family, also in złoty by monobank's rate. Read-only: a personal
+  monobank token and the card's last 4 digits.
+version: "1.0.0"
+http:
+  port: 8080
+  health: /healthz
+  mcp: /mcp
+tools:
+  - name: card_balance
+    title: Card balance
+    description: The card's balance, in złoty and in the card's currency.
+    access: read
+storage:
+  database: mongo
+egress: [api.monobank.ua]
+setup:
+  - key: token
+    label: {en: Monobank personal token (api.monobank.ua), ru: Личный токен monobank (api.monobank.ua)}
+    type: secret
+    required: true
+  - key: card
+    label: {en: Last 4 digits of the card, ru: Последние 4 цифры карты}
+    type: text
+    required: true
+limits: {memory: 256m, cpus: 0.5, pids: 64}
