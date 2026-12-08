@@ -24,7 +24,7 @@ import (
 	"github.com/devXpro/monobank/internal/vault"
 )
 
-var version = "1.0.1"
+var version = "1.0.2"
 
 const listenAddr = ":8080" // http.port in hub-module.yaml
 
