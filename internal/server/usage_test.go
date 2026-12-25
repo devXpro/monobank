@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/devXpro/family-hub/pkg/contract"
+
 	"github.com/devXpro/monobank/internal/core"
 	"github.com/devXpro/monobank/internal/store"
 	"github.com/devXpro/monobank/internal/vault"
@@ -49,7 +51,7 @@ func TestUsage(t *testing.T) {
 	s := &server{svc: svc, log: log}
 	get := func() (int, string) {
 		rec := httptest.NewRecorder()
-		s.usage(rec, httptest.NewRequest(http.MethodGet, pathUsage, nil))
+		s.usage(rec, httptest.NewRequest(http.MethodGet, contract.PathUsage, nil))
 		return rec.Code, rec.Body.String()
 	}
 
@@ -86,7 +88,7 @@ func TestUsage(t *testing.T) {
 
 func TestUsageNeedsTheHub(t *testing.T) {
 	r := start(t)
-	resp, err := http.Get(r.ts.URL + pathUsage)
+	resp, err := http.Get(r.ts.URL + contract.PathUsage)
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)

@@ -79,8 +79,13 @@ func manifest(t *testing.T) contract.Manifest {
 
 func TestConformance(t *testing.T) {
 	r := start(t)
-	rep := conformance.Run(context.Background(), conformance.Config{BaseURL: r.ts.URL, Manifest: manifest(t), Signer: r.signer, Issuer: issuer})
+	m := manifest(t)
+	assert.True(t, m.Usage, "the module reports its usage per family")
+	rep := conformance.Run(context.Background(), conformance.Config{BaseURL: r.ts.URL, Manifest: m, Signer: r.signer, Issuer: issuer})
 	assert.True(t, rep.OK(), rep.String())
+	for _, check := range []string{"usage: report", "refuse: unsigned usage", "refuse: wrong scope on usage", "refuse: usage with a person"} {
+		assert.Contains(t, rep.String(), check, "the suite checked the usage door")
+	}
 }
 
 func (r *rig) do(t *testing.T, acc, scope, method, path string, body any) (int, []byte) {
