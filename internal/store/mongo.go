@@ -62,5 +62,32 @@ func (m *Mongo) Delete(ctx context.Context, account string) error {
 	return nil
 }
 
+// Usage sums the stored size of each account's document ($bsonSize) in one aggregate over the collection, grouped
+// by the account (_id). A document without an account would be shared; there is none.
+func (m *Mongo) Usage(ctx context.Context) (map[string]int64, int64, error) {
+	cur, err := m.col.Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$group", Value: bson.D{{Key: "_id", Value: "$_id"}, {Key: "bytes", Value: bson.D{{Key: "$sum", Value: bson.D{{Key: "$bsonSize", Value: "$$ROOT"}}}}}}}},
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("store: usage: %w", err)
+	}
+	var rows []struct {
+		Account *string `bson:"_id"`
+		Bytes   int64   `bson:"bytes"`
+	}
+	if err := cur.All(ctx, &rows); err != nil {
+		return nil, 0, fmt.Errorf("store: usage: %w", err)
+	}
+	acc, shared := map[string]int64{}, int64(0)
+	for _, r := range rows {
+		if r.Account == nil || *r.Account == "" {
+			shared += r.Bytes
+			continue
+		}
+		acc[*r.Account] += r.Bytes
+	}
+	return acc, shared, nil
+}
+
 // Ping checks the database answers.
 func (m *Mongo) Ping(ctx context.Context) error { return m.client.Ping(ctx, nil) }

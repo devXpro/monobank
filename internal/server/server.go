@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -49,7 +51,40 @@ func New(cfg Config) http.Handler {
 	mux.Handle("GET "+contract.PathSetup, setup)
 	mux.Handle("PUT "+contract.PathSetup, setup)
 	mux.Handle("DELETE "+contract.PathAccount, v.Middleware(contract.ScopeDelete)(http.HandlerFunc(s.deleteAccount)))
+	mux.Handle("GET "+pathUsage, v.Middleware(scopeUsage)(http.HandlerFunc(s.usage)))
 	return mux
+}
+
+// The hub's usage call (manifest `usage: true`, family-hub docs/CONTRACT.md "Usage"), named here: the pinned
+// contract package predates it.
+const (
+	scopeUsage = "usage"
+	pathUsage  = "/hub/v1/usage"
+)
+
+// usageAnswer is the answer of GET /hub/v1/usage: bytes per account and the bytes of no one. Sizes only.
+type usageAnswer struct {
+	Accounts []accountUsage `json:"accounts"`
+	Shared   int64          `json:"shared"`
+}
+
+type accountUsage struct {
+	Account string `json:"account"`
+	Bytes   int64  `json:"bytes"`
+}
+
+func (s *server) usage(w http.ResponseWriter, r *http.Request) {
+	acc, shared, err := s.svc.Usage(r.Context())
+	if err != nil {
+		s.log.Error("usage failed", "err", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	out := usageAnswer{Accounts: make([]accountUsage, 0, len(acc)), Shared: shared}
+	for _, id := range slices.Sorted(maps.Keys(acc)) {
+		out.Accounts = append(out.Accounts, accountUsage{Account: id, Bytes: acc[id]})
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *server) health(w http.ResponseWriter, r *http.Request) {

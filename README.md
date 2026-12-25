@@ -31,7 +31,8 @@ cached for 15 minutes for the whole process.
 
 One Mongo document per family. The token and the cached answer are sealed with AES-256-GCM under a per-family data
 key, wrapped by the hub's KEK (`internal/vault`); deleting the family drops the document. Logs hold no token,
-balance or card digits.
+balance or card digits. The hub's Resources page asks `GET /hub/v1/usage` for each family's bytes: the size of its
+document (`$bsonSize`), scanned at most every 5 minutes; sizes only, never content.
 
 ## Develop
 

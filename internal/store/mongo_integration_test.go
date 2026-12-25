@@ -41,3 +41,24 @@ func TestMongo(t *testing.T) {
 	_, err = m.Get(ctx, "acc_a")
 	require.ErrorIs(t, err, ErrNotFound)
 }
+
+func TestMongoUsage(t *testing.T) {
+	ctx := context.Background()
+	m, err := OpenMongo(ctx, testmongo.URL(), "monobank_usage_test")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = m.col.Database().Drop(ctx); _ = m.Close(ctx) })
+
+	acc, shared, err := m.Usage(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, acc)
+	assert.Zero(t, shared)
+
+	a := Record{Account: "acc_a", WrappedKey: []byte{1}, Token: []byte("sealed-token"), Card: "1234"}
+	b := Record{Account: "acc_b", WrappedKey: []byte{1}, Info: Cache{Data: make([]byte, 500)}}
+	require.NoError(t, m.Put(ctx, a))
+	require.NoError(t, m.Put(ctx, b))
+	acc, shared, err = m.Usage(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int64{"acc_a": bsonSize(t, a), "acc_b": bsonSize(t, b)}, acc, "each family's document, as stored")
+	assert.Zero(t, shared, "every document belongs to a family")
+}

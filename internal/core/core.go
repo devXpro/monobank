@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -100,6 +101,7 @@ type Service struct {
 	now   func() time.Time
 	zone  *time.Location
 	rates rates
+	usage usageCache
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -314,4 +316,32 @@ func (s *Service) Status(ctx context.Context, account string) contract.Status {
 func (s *Service) DeleteAccount(ctx context.Context, account string) error {
 	defer s.lock(account)()
 	return s.store.Delete(ctx, account)
+}
+
+// usageTTL is how long a usage scan is served before the store is scanned again.
+const usageTTL = 5 * time.Minute
+
+// usageCache holds the last usage scan. Its mutex is held through a scan, so one runs at a time.
+type usageCache struct {
+	mu     sync.Mutex
+	at     time.Time
+	acc    map[string]int64
+	shared int64
+}
+
+// Usage is the bytes the module keeps for each account and the bytes that belong to none (GET /hub/v1/usage),
+// scanned at most every 5 minutes. A failed scan is not kept.
+func (s *Service) Usage(ctx context.Context) (map[string]int64, int64, error) {
+	s.usage.mu.Lock()
+	defer s.usage.mu.Unlock()
+	now := s.now()
+	if !s.usage.at.IsZero() && now.Sub(s.usage.at) < usageTTL {
+		return maps.Clone(s.usage.acc), s.usage.shared, nil
+	}
+	acc, shared, err := s.store.Usage(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	s.usage.at, s.usage.acc, s.usage.shared = now, acc, shared
+	return maps.Clone(acc), shared, nil
 }
