@@ -1,6 +1,8 @@
 // Package conformance checks a running module against the module contract (docs/CONTRACT.md): health, the
-// identity refusals, MCP initialize and tools/list against the manifest, status, setup, person delete (when declared)
-// and delete. It speaks raw
+// identity refusals, MCP initialize and tools/list against the manifest, status, setup (with its steps and sealing
+// key, when declared), person delete (when declared), the outbox and result endpoints (with notify), the request
+// channel (with requests), the tab (with tab), each form (with forms), the worker release (with workers) and delete,
+// each hub-only endpoint with its own bad identities. It speaks raw
 // JSON-RPC over HTTP, so it tests what goes over the wire and not what an SDK hides. hubctl and the deployer's
 // sandbox run it.
 package conformance
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	"github.com/devXpro/family-hub/pkg/contract"
+	"github.com/devXpro/family-hub/pkg/contract/sealed"
 )
 
 // ProtocolVersion is the MCP revision the suite asks for; the module must answer with it or a later one.
@@ -63,6 +66,9 @@ type Check struct {
 	Name   string `json:"name"`
 	OK     bool   `json:"ok"`
 	Detail string `json:"detail,omitempty"`
+	// Warn marks a passed check with advice in Detail: the module keeps the contract, but the hub's apps would draw it
+	// better otherwise. It never fails the run.
+	Warn bool `json:"warn,omitempty"`
 }
 
 // Report is the outcome of a run, in the order the checks ran.
@@ -83,16 +89,24 @@ func (r Report) OK() bool {
 // String renders the report for a terminal or a job log, one line per check and a summary.
 func (r Report) String() string {
 	var b strings.Builder
-	failed := 0
+	failed, warned := 0, 0
 	for _, c := range r.Checks {
-		if c.OK {
+		switch {
+		case c.OK && c.Warn:
+			warned++
+			fmt.Fprintf(&b, "WARN %s: %s\n", c.Name, c.Detail)
+		case c.OK:
 			fmt.Fprintf(&b, "PASS %s\n", c.Name)
-			continue
+		default:
+			failed++
+			fmt.Fprintf(&b, "FAIL %s: %s\n", c.Name, c.Detail)
 		}
-		failed++
-		fmt.Fprintf(&b, "FAIL %s: %s\n", c.Name, c.Detail)
 	}
-	fmt.Fprintf(&b, "%d passed, %d failed\n", len(r.Checks)-failed, failed)
+	if warned > 0 {
+		fmt.Fprintf(&b, "%d passed, %d failed, %d warnings\n", len(r.Checks)-failed, failed, warned)
+	} else {
+		fmt.Fprintf(&b, "%d passed, %d failed\n", len(r.Checks)-failed, failed)
+	}
 	return b.String()
 }
 
@@ -109,6 +123,9 @@ func Run(ctx context.Context, cfg Config) Report {
 		r.fail("setup", "%v", err)
 		return r.report
 	}
+	if usesSetupKeys(cfg.Manifest) {
+		r.manifestSetup()
+	}
 	r.health(ctx)
 	r.refusals(ctx)
 	if cfg.Manifest.HTTP.API != "" {
@@ -121,6 +138,24 @@ func Run(ctx context.Context, cfg Config) Report {
 	}
 	if cfg.Manifest.PersonDelete {
 		r.personDelete(ctx)
+	}
+	if len(cfg.Manifest.Notify) > 0 {
+		r.notify(ctx)
+	}
+	if cfg.Manifest.Requests {
+		r.requests(ctx)
+	}
+	if cfg.Manifest.Usage {
+		r.usage(ctx)
+	}
+	if cfg.Manifest.Tab != nil {
+		r.tab(ctx)
+		if len(cfg.Manifest.Forms) > 0 {
+			r.forms(ctx)
+		}
+	}
+	if len(cfg.Manifest.Workers) > 0 {
+		r.workers(ctx)
 	}
 	r.delete(ctx)
 	return r.report
@@ -169,10 +204,17 @@ type runner struct {
 	kid      string
 	wrongKey ed25519.PrivateKey
 	nextID   int
+
+	tabDoc *contract.TabDocument // the tab document "tab: get" read, for the forms its actions open
 }
 
 func (r *runner) pass(name string) {
 	r.report.Checks = append(r.report.Checks, Check{Name: name, OK: true})
+}
+
+// warn records a passed check with advice (Check.Warn).
+func (r *runner) warn(name, format string, args ...any) {
+	r.report.Checks = append(r.report.Checks, Check{Name: name, OK: true, Warn: true, Detail: fmt.Sprintf(format, args...)})
 }
 
 func (r *runner) fail(name, format string, args ...any) {
@@ -227,12 +269,18 @@ func (r *runner) claims(method, target string, body []byte, scope string) contra
 	case contract.ScopeApp:
 		client, app = contract.ClientApp, TestApp
 	}
-	return contract.IdentityClaims{
+	c := contract.IdentityClaims{
 		Issuer: r.cfg.Issuer, Audience: r.cfg.Manifest.ID, Subject: TestPerson, Account: TestAccount,
 		Name: "Conformance", Role: "owner", Client: client, Scope: scope,
 		IssuedAt: now, ExpiresAt: now + contract.IdentityTTLSeconds, ID: rand.Text(),
 		Method: method, Target: target, BodyHash: contract.BodyHash(body), App: app,
 	}
+	if scope == contract.ScopeOutbox || scope == contract.ScopeRequests || scope == contract.ScopeUsage {
+		// An outbox call, one of the request channel or the usage report is about the module as a whole: its identity
+		// names nobody.
+		c.Subject, c.Account, c.Name, c.Role = "", "", "", ""
+	}
+	return c
 }
 
 // call is one HTTP request of the suite.
@@ -633,31 +681,43 @@ func (r *runner) status(ctx context.Context) {
 	a, err := r.do(ctx, call{method: http.MethodGet, path: contract.PathStatus, scope: contract.ScopeStatus})
 	if err == nil {
 		var st contract.Status
-		err = decodeJSON(a, http.StatusOK, &st)
+		err = decodeJSON(a, &st)
 	}
 	r.result("status", err)
 }
 
 func (r *runner) setup(ctx context.Context) {
 	a, err := r.do(ctx, call{method: http.MethodGet, path: contract.PathSetup, scope: contract.ScopeSetup})
+	var st contract.SetupState
 	if err == nil {
-		err = r.checkSetupState(a)
+		st, err = r.checkSetupState(a)
 	}
 	r.result("setup: get", err)
+	if len(r.cfg.Manifest.SetupSteps) > 0 {
+		r.result("setup: step", r.checkStep(st, err))
+	}
+	if hasSealed(r.cfg.Manifest) {
+		r.result("setup: key", r.checkKey(st, err))
+	}
 
 	// An empty PUT changes nothing and answers the current state.
-	a, err = r.do(ctx, call{method: http.MethodPut, path: contract.PathSetup, body: []byte(`{"values":{}}`),
-		scope: contract.ScopeSetup, header: http.Header{"Content-Type": {"application/json"}}})
+	put := call{method: http.MethodPut, path: contract.PathSetup, body: []byte(`{"values":{}}`),
+		scope: contract.ScopeSetup, header: http.Header{"Content-Type": {"application/json"}}}
+	a, err = r.do(ctx, put)
 	if err == nil {
-		err = r.checkSetupState(a)
+		_, err = r.checkSetupState(a)
 	}
 	r.result("setup: empty put", err)
+
+	r.identityRefusals(ctx, "refuse: bad identities on setup get",
+		call{method: http.MethodGet, path: contract.PathSetup, scope: contract.ScopeSetup})
+	r.identityRefusals(ctx, "refuse: bad identities on setup put", put)
 }
 
-func (r *runner) checkSetupState(a answer) error {
+func (r *runner) checkSetupState(a answer) (contract.SetupState, error) {
 	var st contract.SetupState
-	if err := decodeJSON(a, http.StatusOK, &st); err != nil {
-		return err
+	if err := decodeJSON(a, &st); err != nil {
+		return st, err
 	}
 	var missing []string
 	for _, f := range r.cfg.Manifest.Setup {
@@ -666,20 +726,167 @@ func (r *runner) checkSetupState(a answer) error {
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("fields lacks %s", strings.Join(missing, ", "))
+		return st, fmt.Errorf("fields lacks %s", strings.Join(missing, ", "))
+	}
+	return st, nil
+}
+
+// usesSetupKeys reports whether the manifest uses a setup key beyond the flat, account-scoped form: a setup scope,
+// steps, error texts or a sealed field. Only then do the checks of those keys run.
+func usesSetupKeys(m contract.Manifest) bool {
+	return m.SetupScope != "" || len(m.SetupSteps) > 0 || len(m.SetupErrors) > 0 || hasSealed(m)
+}
+
+func hasSealed(m contract.Manifest) bool {
+	return slices.ContainsFunc(m.Setup, func(f contract.SetupField) bool { return f.Type == contract.FieldSealed })
+}
+
+// manifestSetup checks the manifest's setup rules (contract.Validate, the problems of the setup keys): a person scope
+// with person_delete, declared and unique steps, every field in a step, the texts of the notes and error codes.
+func (r *runner) manifestSetup() {
+	var problems []string
+	for _, p := range contract.Validate(r.cfg.Manifest) {
+		if strings.HasPrefix(p.Code, "setup.") {
+			problems = append(problems, p.Field+": "+p.Message)
+		}
+	}
+	if len(problems) > 0 {
+		r.fail("manifest: setup", "%s", strings.Join(problems, "; "))
+		return
+	}
+	r.pass("manifest: setup")
+}
+
+// currentStep is the step the module asks for, or the first one when it names none.
+func (r *runner) currentStep(st contract.SetupState) string {
+	if st.Step == "" && len(r.cfg.Manifest.SetupSteps) > 0 {
+		return r.cfg.Manifest.SetupSteps[0].ID
+	}
+	return st.Step
+}
+
+// checkStep: the setup state names a step of the manifest, or none (the first); the hub refuses any other.
+func (r *runner) checkStep(st contract.SetupState, getErr error) error {
+	if getErr != nil {
+		return errors.New("skipped: setup get failed")
+	}
+	if st.Step == "" || slices.ContainsFunc(r.cfg.Manifest.SetupSteps, func(s contract.SetupStep) bool {
+		return s.ID == st.Step
+	}) {
+		return nil
+	}
+	return fmt.Errorf("step %s is not one of setup_steps", excerpt([]byte(st.Step)))
+}
+
+// checkKey: while the current step has a sealed field the setup state carries a key the browser may seal to
+// (sealed.CheckKey: RSA-OAEP-256, a key id, an SPKI of RSA 3072 with e = 65537); a key sent at another step must be
+// usable too.
+func (r *runner) checkKey(st contract.SetupState, getErr error) error {
+	if getErr != nil {
+		return errors.New("skipped: setup get failed")
+	}
+	step := r.currentStep(st)
+	needed := slices.ContainsFunc(r.cfg.Manifest.Setup, func(f contract.SetupField) bool {
+		return f.Type == contract.FieldSealed && f.Step == step
+	})
+	switch {
+	case st.Key == nil && needed:
+		return fmt.Errorf("the step %q has a sealed field but the setup state carries no key", step)
+	case st.Key == nil:
+		return nil
+	case sealed.CheckKey(*st.Key) != nil:
+		return errors.New("the key is not usable: it must be RSA-OAEP-256 with a key id and an SPKI of RSA 3072, " +
+			"e = 65537 (sealed.KeyPair.Public makes one)")
 	}
 	return nil
 }
 
 func (r *runner) delete(ctx context.Context) {
+	del := call{method: http.MethodDelete, path: contract.PathAccount, scope: contract.ScopeDelete,
+		timeout: deleteTimeout}
 	for _, name := range []string{"delete: first", "delete: second"} {
-		a, err := r.do(ctx, call{method: http.MethodDelete, path: contract.PathAccount, scope: contract.ScopeDelete,
-			timeout: deleteTimeout})
+		a, err := r.do(ctx, del)
 		if err == nil && a.status != http.StatusNoContent {
 			err = fmt.Errorf("DELETE %s answered %d, want 204", contract.PathAccount, a.status)
 		}
 		r.result(name, err)
 	}
+	r.identityRefusals(ctx, "refuse: bad identities on account delete", del)
+}
+
+// identityRefusals is one check that the endpoint of c, a call the hub signs with c.scope, refuses a bad identity
+// with 401: none, one signed with a key the module does not know, of another issuer, for another module, expired,
+// for another method, target or body, of another scope, and a token used a second time (its first use must get
+// through). The detail names each bad identity that got through, with the status it got.
+func (r *runner) identityRefusals(ctx context.Context, name string, c call) {
+	with := func(f func(*call)) call {
+		v := c
+		f(&v)
+		return v
+	}
+	claims := func(f func(*contract.IdentityClaims)) call { return with(func(v *call) { v.mutate = f }) }
+	otherMethod, otherScope := http.MethodPost, contract.ScopeStatus
+	if c.method == http.MethodPost {
+		otherMethod = http.MethodGet
+	}
+	if c.scope == contract.ScopeStatus {
+		otherScope = contract.ScopeMCP
+	}
+	cases := []struct {
+		name string
+		c    call
+	}{
+		{"unsigned", with(func(v *call) { v.scope = "" })},
+		{"wrong key", with(func(v *call) {
+			v.sign = func(cl contract.IdentityClaims) (string, error) { return contract.SignWith(r.wrongKey, r.kid, cl) }
+		})},
+		{"wrong iss", claims(func(cl *contract.IdentityClaims) { cl.Issuer += ".evil" })},
+		{"wrong aud", claims(func(cl *contract.IdentityClaims) { cl.Audience = "x-" + cl.Audience })},
+		{"expired", claims(func(cl *contract.IdentityClaims) {
+			cl.IssuedAt -= 300
+			cl.ExpiresAt -= 300
+		})},
+		{"wrong htm", claims(func(cl *contract.IdentityClaims) { cl.Method = otherMethod })},
+		{"wrong htu", claims(func(cl *contract.IdentityClaims) { cl.Target += "?conformance=1" })},
+		{"wrong bh", claims(func(cl *contract.IdentityClaims) { cl.BodyHash = contract.BodyHash([]byte("conformance")) })},
+		{"wrong scope", with(func(v *call) { v.scope = otherScope })},
+	}
+	var through []string
+	for _, tc := range cases {
+		a, err := r.do(ctx, tc.c)
+		if err != nil {
+			r.fail(name, "%s: %v", tc.name, err)
+			return
+		}
+		if a.status != http.StatusUnauthorized {
+			through = append(through, fmt.Sprintf("%s (%d)", tc.name, a.status))
+		}
+	}
+
+	tok, err := r.cfg.Signer.Sign(r.claims(c.method, c.path, c.body, c.scope))
+	if err != nil {
+		r.fail(name, "signing: %v", err)
+		return
+	}
+	replay := with(func(v *call) { v.sign = func(contract.IdentityClaims) (string, error) { return tok, nil } })
+	for _, use := range []string{"first", "second"} {
+		a, err := r.do(ctx, replay)
+		switch {
+		case err != nil:
+			r.fail(name, "replayed, %s use: %v", use, err)
+			return
+		case use == "first" && a.status == http.StatusUnauthorized:
+			r.fail(name, "a valid identity answered 401 at %s %s", c.method, c.path)
+			return
+		case use == "second" && a.status != http.StatusUnauthorized:
+			through = append(through, fmt.Sprintf("replayed (%d)", a.status))
+		}
+	}
+	if len(through) > 0 {
+		r.fail(name, "%s %s let through: %s", c.method, c.path, strings.Join(through, ", "))
+		return
+	}
+	r.pass(name)
 }
 
 // personDelete checks DELETE /hub/v1/person/{person} of a module that declares person_delete: it refuses a
@@ -711,9 +918,9 @@ func (r *runner) personDelete(ctx context.Context) {
 	}
 }
 
-func decodeJSON(a answer, status int, into any) error {
-	if a.status != status {
-		return fmt.Errorf("answered %d, want %d: %s", a.status, status, excerpt(a.body))
+func decodeJSON(a answer, into any) error {
+	if a.status != http.StatusOK {
+		return fmt.Errorf("answered %d, want %d: %s", a.status, http.StatusOK, excerpt(a.body))
 	}
 	if ct, _, _ := mime.ParseMediaType(a.header.Get("Content-Type")); ct != "application/json" {
 		return fmt.Errorf("Content-Type %q, want application/json", a.header.Get("Content-Type"))

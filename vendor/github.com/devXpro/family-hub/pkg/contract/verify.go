@@ -38,7 +38,7 @@ type VerifierConfig struct {
 	Now func() time.Time
 }
 
-// Verifier checks the hub-signed identity of requests (docs/PLAN.md §5.4). It re-reads the JWKS file when the
+// Verifier checks the hub-signed identity of requests. It re-reads the JWKS file when the
 // file changes and remembers token ids to refuse replays. A Verifier is safe for concurrent use. Its replay cache
 // lives in memory, so a module that runs several replicas behind one address needs a shared cache instead.
 type Verifier struct {
@@ -206,10 +206,20 @@ func (v *Verifier) verifyIdentity(r *http.Request, body []byte, scope string) (I
 	}
 	return v.verify(r, body, IdentityHeader, func(c IdentityClaims) error {
 		switch {
-		case c.Account == "" || c.Subject == "":
-			return errors.New("no acc or sub")
 		case c.Scope != scope:
 			return fmt.Errorf("scope %q does not fit this endpoint (%q)", c.Scope, scope)
+		case scope == ScopeOutbox || scope == ScopeRequests || scope == ScopeUsage:
+			// The outbox, the request channel and the usage report are about the module as a whole: the hub's token
+			// names nobody.
+			if c.Client != ClientHub {
+				return fmt.Errorf("clt %q does not fit scope %q", c.Client, c.Scope)
+			}
+			if c.Account != "" || c.Subject != "" || c.Name != "" || c.Role != "" || c.App != "" {
+				return fmt.Errorf("a token of scope %q names no account, person or app", c.Scope)
+			}
+			return nil
+		case c.Account == "" || c.Subject == "":
+			return errors.New("no acc or sub")
 		case (c.Scope == ScopeApp) != (c.Client == ClientApp):
 			return fmt.Errorf("clt %q does not fit scope %q", c.Client, c.Scope)
 		case (c.Client == ClientApp) != (c.App != ""):
