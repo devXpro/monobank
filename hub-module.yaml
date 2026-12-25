@@ -7,7 +7,7 @@ name: Monobank card balance
 description: >-
   The balance of one monobank card of the family, also in złoty by monobank's rate. Read-only: a personal
   monobank token and the card's last 4 digits.
-version: "1.0.2"
+version: "1.1.0"
 http:
   port: 8080
   health: /healthz
@@ -17,6 +17,8 @@ tools:
     title: Card balance
     description: The card's balance, in złoty and in the card's currency.
     access: read
+# The module answers GET /hub/v1/usage: the bytes it keeps for each family (hub v1.20.0 and later).
+usage: true
 storage:
   database: mongo
 egress: [api.monobank.ua]
